@@ -25,6 +25,11 @@ describe("KemasFoto image geometry & formatting helpers", () => {
     expect(bottomCrop.sy).toBe(1000);
   });
 
+  it("halves source crop dimensions cleanly at 2.0x zoom", () => {
+    const zoomed = calculateCoverCrop(1000, 1000, 500, 500, "center", 2);
+    expect(zoomed).toEqual({ sx: 250, sy: 250, sw: 500, sh: 500 });
+  });
+
   it("formats byte sizes and savings percentages accurately", () => {
     expect(formatBytes(512)).toBe("512 B");
     expect(formatBytes(184320)).toBe("180.0 KB");

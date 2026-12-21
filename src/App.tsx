@@ -102,7 +102,10 @@ export default function App() {
   const [format, setFormat] = useState<OutputFormat>(PHOTO_PRESETS[0].defaultFormat);
   const [targetKb, setTargetKb] = useState<number>(PHOTO_PRESETS[0].defaultTargetKb);
   const [manualQuality, setManualQuality] = useState<number>(0.85);
+  const [debouncedQuality, setDebouncedQuality] = useState<number>(0.85);
   const [anchor, setAnchor] = useState<CropAnchor>("top");
+  const [zoom, setZoom] = useState<number>(1);
+  const [debouncedZoom, setDebouncedZoom] = useState<number>(1);
   const [rotationDeg, setRotationDeg] = useState<number>(0);
 
   const [result, setResult] = useState<ProcessedResult | null>(null);
@@ -121,6 +124,15 @@ export default function App() {
     };
   }, []);
 
+  // Debounce continuous sliders (120ms) for silky-smooth performance on mobile
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedQuality(manualQuality);
+      setDebouncedZoom(zoom);
+    }, 120);
+    return () => clearTimeout(t);
+  }, [manualQuality, zoom]);
+
   // Re-process image locally whenever source or settings change
   useEffect(() => {
     if (!source) {
@@ -136,8 +148,9 @@ export default function App() {
       preset,
       format,
       targetKb,
-      manualQuality,
+      manualQuality: debouncedQuality,
       anchor,
+      zoom: debouncedZoom,
       rotationDeg,
     })
       .then((res) => {
@@ -163,7 +176,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [source, preset, format, targetKb, manualQuality, anchor, rotationDeg]);
+  }, [source, preset, format, targetKb, debouncedQuality, anchor, debouncedZoom, rotationDeg]);
 
   function loadFile(file: File) {
     if (!file.type.startsWith("image/")) {
@@ -477,28 +490,46 @@ export default function App() {
                 </div>
 
                 {preset.width !== null && (
-                  <div className="grid grid-cols-3 gap-1.5 text-xs font-semibold">
-                    {(
-                      [
-                        { id: "top", label: "Kepala (Atas)" },
-                        { id: "center", label: "Tengah" },
-                        { id: "bottom", label: "Bawah" },
-                      ] as const
-                    ).map((a) => (
-                      <button
-                        key={a.id}
-                        type="button"
-                        onClick={() => setAnchor(a.id)}
-                        className={`min-h-9 rounded-xl border px-2 transition-colors ${
-                          anchor === a.id
-                            ? "border-[#18181B] bg-[#18181B] text-white"
-                            : "border-zinc-200 bg-[#F4F3F0] text-zinc-700"
-                        }`}
-                      >
-                        {a.label}
-                      </button>
-                    ))}
-                  </div>
+                  <>
+                    <div className="grid grid-cols-3 gap-1.5 text-xs font-semibold">
+                      {(
+                        [
+                          { id: "top", label: "Kepala (Atas)" },
+                          { id: "center", label: "Tengah" },
+                          { id: "bottom", label: "Bawah" },
+                        ] as const
+                      ).map((a) => (
+                        <button
+                          key={a.id}
+                          type="button"
+                          onClick={() => setAnchor(a.id)}
+                          className={`min-h-9 rounded-xl border px-2 transition-colors ${
+                            anchor === a.id
+                              ? "border-[#18181B] bg-[#18181B] text-white"
+                              : "border-zinc-200 bg-[#F4F3F0] text-zinc-700"
+                          }`}
+                        >
+                          {a.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <label className="block pt-1 space-y-1">
+                      <div className="flex justify-between text-xs font-semibold">
+                        <span className="text-zinc-500">Zoom Framing</span>
+                        <span className="font-mono-tech text-[#18181B]">{zoom.toFixed(2)}×</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={1}
+                        max={2}
+                        step={0.05}
+                        value={zoom}
+                        onChange={(e) => setZoom(Number(e.target.value))}
+                        className="w-full accent-[#1D4ED8]"
+                      />
+                    </label>
+                  </>
                 )}
               </div>
             </aside>
@@ -548,7 +579,7 @@ export default function App() {
               </div>
 
               {/* Studio Preview Canvas */}
-              <div className="relative flex min-h-[320px] items-center justify-center rounded-2xl border border-zinc-200 bg-[#F4F3F0] p-6">
+              <div className="relative flex min-h-[320px] flex-col items-center justify-center gap-3 rounded-2xl border border-zinc-200 bg-[#F4F3F0] p-6">
                 {processing && (
                   <div className="absolute inset-0 z-10 flex items-center justify-center rounded-2xl bg-white/70">
                     <Loader2 className="h-6 w-6 animate-spin text-[#1D4ED8]" />
@@ -558,9 +589,13 @@ export default function App() {
                   <img
                     src={result.url}
                     alt="Pratinjau hasil foto"
-                    className="max-h-[420px] rounded-lg border border-black/10 object-contain shadow-md"
+                    className="max-h-[400px] rounded-lg border border-black/10 object-contain shadow-md"
                   />
                 )}
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-white/90 px-3 py-1 text-[11px] font-semibold text-zinc-600 shadow-2xs">
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                  Metadata EXIF &amp; GPS lokasi otomatis dibersihkan
+                </span>
               </div>
 
               {/* Download & Replace Actions */}

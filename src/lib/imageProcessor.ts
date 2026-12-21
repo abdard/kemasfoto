@@ -91,39 +91,41 @@ export interface CropRect {
 }
 
 /**
- * Pure object-cover crop calculator supporting top (head-safe), center, and bottom anchor.
+ * Pure object-cover crop calculator supporting top (head-safe), center, bottom anchor and zoom (1.0 - 2.0).
  */
 export function calculateCoverCrop(
   srcW: number,
   srcH: number,
   dstW: number,
   dstH: number,
-  anchor: CropAnchor = "top"
+  anchor: CropAnchor = "top",
+  zoom = 1
 ): CropRect {
+  const safeZoom = Math.max(1, Math.min(2.5, zoom));
   const srcRatio = srcW / srcH;
   const dstRatio = dstW / dstH;
 
-  if (Math.abs(srcRatio - dstRatio) < 0.001) {
-    return { sx: 0, sy: 0, sw: srcW, sh: srcH };
-  }
-
+  let baseW = srcW;
+  let baseH = srcH;
   if (srcRatio > dstRatio) {
-    // Source is wider than target -> crop horizontally centered
-    const sw = Math.round(srcH * dstRatio);
-    const sx = Math.round((srcW - sw) / 2);
-    return { sx, sy: 0, sw, sh: srcH };
+    baseW = srcH * dstRatio;
+  } else if (srcRatio < dstRatio) {
+    baseH = srcW / dstRatio;
   }
 
-  // Source is taller than target -> crop vertically using anchor
-  const sh = Math.round(srcW / dstRatio);
-  const leftover = srcH - sh;
+  const sw = Math.max(1, Math.round(baseW / safeZoom));
+  const sh = Math.max(1, Math.round(baseH / safeZoom));
+  const sx = Math.max(0, Math.round((srcW - sw) / 2));
+
+  const leftoverY = Math.max(0, srcH - sh);
   const sy =
     anchor === "top"
-      ? Math.round(leftover * 0.12) // slight headroom margin
+      ? Math.round(leftoverY * 0.12)
       : anchor === "bottom"
-      ? leftover
-      : Math.round(leftover / 2);
-  return { sx: 0, sy, sw: srcW, sh };
+      ? leftoverY
+      : Math.round(leftoverY / 2);
+
+  return { sx, sy, sw, sh };
 }
 
 export function formatBytes(bytes: number): string {
@@ -172,6 +174,7 @@ export interface ProcessOptions {
   targetKb: number; // 0 = use manualQuality
   manualQuality: number; // 0.1 - 1.0
   anchor: CropAnchor;
+  zoom: number; // 1.0 - 2.0
   rotationDeg: number; // 0, 90, 180, 270
 }
 
@@ -184,11 +187,75 @@ export interface ProcessedResult {
   hitTarget: boolean;
 }
 
+function renderToCanvas(
+  sourceDrawable: CanvasImageSource,
+  srcW: number,
+  srcH: number,
+  dstW: number,
+  dstH: number,
+  format: OutputFormat,
+  anchor: CropAnchor,
+  zoom: number
+): HTMLCanvasElement {
+  const outCanvas = document.createElement("canvas");
+  outCanvas.width = dstW;
+  outCanvas.height = dstH;
+  const ctx = outCanvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas context tidak tersedia");
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+
+  if (format === "image/jpeg") {
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(0, 0, dstW, dstH);
+  }
+
+  const crop = calculateCoverCrop(srcW, srcH, dstW, dstH, anchor, zoom);
+  ctx.drawImage(sourceDrawable, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, dstW, dstH);
+  return outCanvas;
+}
+
+async function binarySearchTarget(
+  canvas: HTMLCanvasElement,
+  format: OutputFormat,
+  maxBytes: number
+): Promise<{ blob: Blob; quality: number; hit: boolean }> {
+  const highBlob = await canvasToBlob(canvas, format, 0.94);
+  if (highBlob.size <= maxBytes) {
+    return { blob: highBlob, quality: 0.94, hit: true };
+  }
+
+  let low = 0.15;
+  let high = 0.94;
+  let bestBlob: Blob | null = null;
+  let bestQuality = low;
+
+  for (let i = 0; i < 7; i++) {
+    const mid = Number(((low + high) / 2).toFixed(3));
+    const candidate = await canvasToBlob(canvas, format, mid);
+    if (candidate.size <= maxBytes) {
+      bestBlob = candidate;
+      bestQuality = mid;
+      low = mid;
+    } else {
+      high = mid;
+    }
+  }
+
+  if (bestBlob) {
+    return { blob: bestBlob, quality: bestQuality, hit: true };
+  }
+
+  const smallest = await canvasToBlob(canvas, format, 0.15);
+  return { blob: smallest, quality: 0.15, hit: smallest.size <= maxBytes };
+}
+
 export async function processImageLocally(
   img: HTMLImageElement,
   options: ProcessOptions
 ): Promise<ProcessedResult> {
-  const { preset, format, targetKb, manualQuality, anchor, rotationDeg } = options;
+  const { preset, format, targetKb, manualQuality, anchor, zoom, rotationDeg } = options;
 
   // Step 1: Normalize rotation onto a source canvas if rotated
   const rot = ((rotationDeg % 360) + 360) % 360;
@@ -213,7 +280,6 @@ export async function processImageLocally(
   let dstW = preset.width ?? srcW;
   let dstH = preset.height ?? srcH;
 
-  // For "original" mode, cap huge phone photos at 2000px longest side for fast compression
   if (preset.width === null && preset.height === null) {
     const maxDim = 2000;
     if (dstW > maxDim || dstH > maxDim) {
@@ -223,26 +289,9 @@ export async function processImageLocally(
     }
   }
 
-  const outCanvas = document.createElement("canvas");
-  outCanvas.width = dstW;
-  outCanvas.height = dstH;
-  const ctx = outCanvas.getContext("2d");
-  if (!ctx) throw new Error("Canvas context tidak tersedia");
-
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = "high";
-
-  // Fill solid white background for JPEG so transparent PNGs never turn black
-  if (format === "image/jpeg") {
-    ctx.fillStyle = "#FFFFFF";
-    ctx.fillRect(0, 0, dstW, dstH);
-  }
-
-  const crop = calculateCoverCrop(srcW, srcH, dstW, dstH, anchor);
-  ctx.drawImage(sourceDrawable, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, dstW, dstH);
-
-  // Step 3: Encode (Binary search quality when targetKb > 0 on lossy formats)
+  // Step 3: Encode (Manual / PNG)
   if (format === "image/png" || targetKb <= 0) {
+    const outCanvas = renderToCanvas(sourceDrawable, srcW, srcH, dstW, dstH, format, anchor, zoom);
     const q = format === "image/png" ? undefined : manualQuality;
     const blob = await canvasToBlob(outCanvas, format, q);
     return {
@@ -255,56 +304,38 @@ export async function processImageLocally(
     };
   }
 
+  // Step 4: Binary search quality + Auto-Downscale fallback for stubborn 4K photos in "original" mode
   const maxBytes = targetKb * 1024;
-  // Quick check at high quality first
-  const highBlob = await canvasToBlob(outCanvas, format, 0.94);
-  if (highBlob.size <= maxBytes) {
-    return {
-      blob: highBlob,
-      url: URL.createObjectURL(highBlob),
-      width: dstW,
-      height: dstH,
-      usedQuality: 0.94,
-      hitTarget: true,
-    };
-  }
+  let currentW = dstW;
+  let currentH = dstH;
+  const maxPasses = preset.width === null ? 4 : 1;
+  let lastAttempt: { blob: Blob; quality: number; hit: boolean } | null = null;
 
-  // Binary search quality in [0.12, 0.94] (7 iterations -> ~0.6% precision)
-  let low = 0.12;
-  let high = 0.94;
-  let bestBlob: Blob | null = null;
-  let bestQuality = low;
-
-  for (let i = 0; i < 7; i++) {
-    const mid = Number(((low + high) / 2).toFixed(3));
-    const candidate = await canvasToBlob(outCanvas, format, mid);
-    if (candidate.size <= maxBytes) {
-      bestBlob = candidate;
-      bestQuality = mid;
-      low = mid;
-    } else {
-      high = mid;
+  for (let pass = 0; pass < maxPasses; pass++) {
+    const canvas = renderToCanvas(sourceDrawable, srcW, srcH, currentW, currentH, format, anchor, zoom);
+    const attempt = await binarySearchTarget(canvas, format, maxBytes);
+    lastAttempt = attempt;
+    if (attempt.hit) {
+      return {
+        blob: attempt.blob,
+        url: URL.createObjectURL(attempt.blob),
+        width: currentW,
+        height: currentH,
+        usedQuality: attempt.quality,
+        hitTarget: true,
+      };
     }
+    currentW = Math.max(320, Math.round(currentW * 0.8));
+    currentH = Math.max(320, Math.round(currentH * 0.8));
   }
 
-  if (!bestBlob) {
-    const smallest = await canvasToBlob(outCanvas, format, 0.12);
-    return {
-      blob: smallest,
-      url: URL.createObjectURL(smallest),
-      width: dstW,
-      height: dstH,
-      usedQuality: 0.12,
-      hitTarget: smallest.size <= maxBytes,
-    };
-  }
-
+  const finalBlob = lastAttempt!.blob;
   return {
-    blob: bestBlob,
-    url: URL.createObjectURL(bestBlob),
-    width: dstW,
-    height: dstH,
-    usedQuality: bestQuality,
-    hitTarget: true,
+    blob: finalBlob,
+    url: URL.createObjectURL(finalBlob),
+    width: currentW,
+    height: currentH,
+    usedQuality: lastAttempt!.quality,
+    hitTarget: finalBlob.size <= maxBytes,
   };
 }
