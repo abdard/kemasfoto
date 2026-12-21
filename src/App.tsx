@@ -4,6 +4,7 @@ import {
   Download,
   ImagePlus,
   Loader2,
+  Printer,
   RotateCw,
   ShieldCheck,
   Sparkles,
@@ -22,6 +23,7 @@ import {
   type PhotoPreset,
   type ProcessedResult,
 } from "./lib/imageProcessor";
+import { calculate4RLayout, download4RPrintSheet } from "./lib/printSheet";
 
 interface LoadedSource {
   fileName: string;
@@ -240,6 +242,20 @@ export default function App() {
     setResult(null);
     setRotationDeg(0);
     setError(null);
+  }
+
+  const isPasFotoPreset =
+    preset.id === "cpns" || preset.id === "3x4" || preset.id === "4x6" || preset.id === "2x3";
+  const sheetCount =
+    isPasFotoPreset && result ? calculate4RLayout(result.width, result.height).count : 0;
+
+  async function handleDownload4R() {
+    if (!result || !source) return;
+    try {
+      await download4RPrintSheet(result.url, result.width, result.height, preset.id, source.fileName);
+    } catch {
+      setError("Gagal menyusun lembar cetak 4R.");
+    }
   }
 
   const savingsPct =
@@ -598,7 +614,7 @@ export default function App() {
                 </span>
               </div>
 
-              {/* Download & Replace Actions */}
+              {/* Download & Print Sheet Actions */}
               <div className="flex flex-wrap items-center gap-2.5">
                 <button
                   type="button"
@@ -609,6 +625,19 @@ export default function App() {
                   <Download className="h-4 w-4" />
                   Unduh Hasil ({result ? formatBytes(result.blob.size) : "..."})
                 </button>
+
+                {isPasFotoPreset && sheetCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={!result || processing}
+                    onClick={handleDownload4R}
+                    className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-[#18181B] px-4 text-xs font-bold text-white transition-colors active:scale-95 hover:bg-zinc-800 disabled:opacity-40"
+                    title="Susun otomatis beberapa pas foto di 1 lembar kertas 4R (300 DPI) siap cetak"
+                  >
+                    <Printer className="h-4 w-4 text-blue-400" />
+                    Lembar 4R ({sheetCount} Foto)
+                  </button>
+                )}
 
                 <button
                   type="button"
